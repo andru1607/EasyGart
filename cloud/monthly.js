@@ -39,7 +39,7 @@ window.createEasyGartMonthly=function({client,getContext,esc,onOpenReport}){
     const after=new Date(year,month,-1).toISOString();
     const before=new Date(year,month+1,2).toISOString();
     try{
-      const [r,s,t,m]=await Promise.all([
+      const [r,s,t,m,p]=await Promise.all([
         fetchAll(client.from('eg_daily_reports')
           .select('id,company_id,task_id,site_id,created_by,work_date,work_start_time,work_end_time,break_minutes,minutes_worked,work_summary,materials_used,issues,status,invoice_locked')
           .eq('company_id',companyId).gte('work_date',from).lt('work_date',to)
@@ -52,12 +52,13 @@ window.createEasyGartMonthly=function({client,getContext,esc,onOpenReport}){
           .select('id,assignee_id,site_id,client_id,title,instructions,due_date,status')
           .eq('company_id',companyId).gte('due_date',from).lt('due_date',to)
           .order('due_date',{ascending:true}).order('id',{ascending:true})),
-        client.rpc('eg_list_month_materials',{p_company_id:companyId,p_begin:from,p_end:to})
+        client.rpc('eg_list_month_materials',{p_company_id:companyId,p_begin:from,p_end:to}),
+        ctx().isOwner&&ctx().provisionalReady?fetchAll(client.from('eg_provisional_hours').select('*').eq('company_id',companyId).gte('started_at',after).lt('started_at',before).order('started_at').order('id')):Promise.resolve([])
       ]);
       if(loadedCompany!==companyId)return;
       if(m.error)throw m.error;
       materials=m.data||[];
-      reports=r;tasks=t;shifts=s.filter(x=>!x.deleted_at).filter(x=>{
+      reports=r;tasks=t;shifts=[...s,...p.map(x=>({...x,user_id:x.worker_id,status:'closed',provisional:true}))].filter(x=>!x.deleted_at).filter(x=>{
         const d=new Date(x.started_at);
         return d.getFullYear()===year&&d.getMonth()===month;
       });
