@@ -52,9 +52,10 @@ let startupPending = true;
 let startupTimer = null;
 let memberships = [], companies = [], members = [], clients = [], sites = [], tasks = [], invites = [];
 let provisionalWorkers=[],provisionalHours=[],provisionalReady=false,provisionalEdit=null,provisionalMonth='';
+const provisionalTr=(it,de)=>locale==='de'?de:it;
 const provisionalToday=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
 const provisionalDateTime=value=>{const d=new Date(value);return Number.isNaN(d.getTime())?'':d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+'T'+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')};
-const provisionalPeople=()=>[...members,...(memberIsOwner()?provisionalWorkers.map(w=>({user_id:w.id,full_name:w.nickname+' · '+tr2('Provvisorio','Aushilfe'),role:'provisional',active:w.active})):[])];
+const provisionalPeople=()=>[...members,...(memberIsOwner()?provisionalWorkers.map(w=>({user_id:w.id,full_name:w.nickname+' · '+provisionalTr('Provvisorio','Aushilfe'),role:'provisional',active:w.active})):[])];
 async function loadProvisional(org){
  provisionalWorkers=[];provisionalHours=[];provisionalReady=false;
  if(!memberIsOwner())return;
@@ -74,8 +75,8 @@ async function loadProvisional(org){
  }catch(e){console.warn('EasyGart provisional',e?.message||e)}
 }
 function provisionalMarkup(){
- if(!provisionalReady)return '<section class="card"><h3>'+tr2('Dipendenti provvisori','Aushilfen')+'</h3><p class="muted">'+tr2('Archivio non disponibile. Riprova aggiornando la pagina.','Archiv nicht verfügbar. Bitte Seite aktualisieren.')+'</p></section>';
- const tr=tr2,edit=provisionalHours.find(h=>h.id===provisionalEdit);
+ if(!provisionalReady)return '<section class="card"><h3>'+provisionalTr('Dipendenti provvisori','Aushilfen')+'</h3><p class="muted">'+provisionalTr('Archivio non disponibile. Riprova aggiornando la pagina.','Archiv nicht verfügbar. Bitte Seite aktualisieren.')+'</p></section>';
+ const tr=provisionalTr,edit=provisionalHours.find(h=>h.id===provisionalEdit);
  const available=provisionalWorkers.filter(w=>w.active||w.id===edit?.worker_id);
  const selected=edit?.worker_id||available[0]?.id;
  const start=edit?provisionalDateTime(edit.started_at):provisionalToday()+'T08:00';
@@ -1182,20 +1183,20 @@ async function submitForm(form,formAction='draft'){
   if(form.dataset.form?.startsWith('biz-'))return business?.handleSubmit(form,formAction);
   const vals=Object.fromEntries(new FormData(form));
   if(form.dataset.form.startsWith('provisional-')){
-    if(!memberIsOwner()||!provisionalReady)throw Error(tr2('Operazione non autorizzata','Aktion nicht erlaubt'));
+    if(!memberIsOwner()||!provisionalReady)throw Error(provisionalTr('Operazione non autorizzata','Aktion nicht erlaubt'));
     const org=selectedCompanyId;
     if(form.dataset.form==='provisional-create'){
       const nickname=String(vals.nickname||'').trim();
-      if(!nickname||nickname.length>80)throw Error(tr2('Nickname non valido','Ungültiger Spitzname'));
+      if(!nickname||nickname.length>80)throw Error(provisionalTr('Nickname non valido','Ungültiger Spitzname'));
       requireSuccess(await client.from('eg_provisional_workers').insert({company_id:org,nickname}));
     }else if(form.dataset.form==='provisional-month'){
-      if(!/^\d{4}-\d{2}$/.test(vals.month))throw Error(tr2('Mese non valido','Ungültiger Monat'));
+      if(!/^\d{4}-\d{2}$/.test(vals.month))throw Error(provisionalTr('Mese non valido','Ungültiger Monat'));
       provisionalMonth=vals.month;provisionalEdit=null;
     }else if(form.dataset.form==='provisional-hours'){
       const start=new Date(vals.started_at),end=new Date(vals.ended_at),pause=Number(vals.pause);
-      if(!Number.isFinite(+start)||!Number.isFinite(+end)||!Number.isInteger(pause)||pause<0||end-start<=pause*60000||end-start>86400000)throw Error(tr2('Controlla orari e pausa','Bitte Arbeitszeiten und Pause prüfen'));
+      if(!Number.isFinite(+start)||!Number.isFinite(+end)||!Number.isInteger(pause)||pause<0||end-start<=pause*60000||end-start>86400000)throw Error(provisionalTr('Controlla orari e pausa','Bitte Arbeitszeiten und Pause prüfen'));
       const edit=provisionalHours.find(h=>h.id===provisionalEdit);
-      if(!provisionalWorkers.some(w=>w.id===vals.worker_id&&(w.active||w.id===edit?.worker_id)))throw Error(tr2('Dipendente non disponibile','Mitarbeiter nicht verfügbar'));
+      if(!provisionalWorkers.some(w=>w.id===vals.worker_id&&(w.active||w.id===edit?.worker_id)))throw Error(provisionalTr('Dipendente non disponibile','Mitarbeiter nicht verfügbar'));
       const row={worker_id:vals.worker_id,site_id:vals.site_id||null,started_at:start.toISOString(),ended_at:end.toISOString(),break_seconds:pause*60};
       if(edit)requireSuccess(await client.from('eg_provisional_hours').update(row).eq('company_id',org).eq('id',edit.id).select('id').single());
       else requireSuccess(await client.from('eg_provisional_hours').insert({...row,company_id:org}));
@@ -1640,11 +1641,11 @@ document.addEventListener('click',e=>{
     }
     const w=provisionalWorkers.find(x=>x.id===id);
     if(a==='provisional-rename'&&w){
-      const nickname=prompt(tr2('Nuovo nickname','Neuer Spitzname'),w.nickname)?.trim();
+      const nickname=prompt(provisionalTr('Nuovo nickname','Neuer Spitzname'),w.nickname)?.trim();
       if(nickname&&nickname.length<=80)withBusy(async()=>{requireSuccess(await client.from('eg_provisional_workers').update({nickname}).eq('company_id',org).eq('id',id).select('id').single());await refresh()});
     }
     if(a==='provisional-toggle'&&w)withBusy(async()=>{requireSuccess(await client.from('eg_provisional_workers').update({active:!w.active}).eq('company_id',org).eq('id',id).select('id').single());await refresh()});
-    if(a==='provisional-delete'&&confirm(tr2('Eliminare questo orario?','Arbeitszeit löschen?')))withBusy(async()=>{requireSuccess(await client.from('eg_provisional_hours').delete().eq('company_id',org).eq('id',id).select('id').single());if(provisionalEdit===id)provisionalEdit=null;await refresh();if(currentView==='calendar-hours')await hoursCalendar?.refresh(org);render()});
+    if(a==='provisional-delete'&&confirm(provisionalTr('Eliminare questo orario?','Arbeitszeit löschen?')))withBusy(async()=>{requireSuccess(await client.from('eg_provisional_hours').delete().eq('company_id',org).eq('id',id).select('id').single());if(provisionalEdit===id)provisionalEdit=null;await refresh();if(currentView==='calendar-hours')await hoursCalendar?.refresh(org);render()});
     return;
   }
   if(a==='import-open'){
