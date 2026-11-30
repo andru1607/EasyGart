@@ -51,6 +51,54 @@ let user = null;
 let startupPending = true;
 let startupTimer = null;
 let memberships = [], companies = [], members = [], clients = [], sites = [], tasks = [], invites = [];
+let provisionalWorkers=[],provisionalHours=[],provisionalReady=false,provisionalEdit=null,provisionalMonth='';
+const provisionalToday=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')};
+const provisionalDateTime=value=>{const d=new Date(value);return Number.isNaN(d.getTime())?'':d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+'T'+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')};
+const provisionalPeople=()=>[...members,...(memberIsOwner()?provisionalWorkers.map(w=>({user_id:w.id,full_name:w.nickname+' · '+tr2('Provvisorio','Aushilfe'),role:'provisional',active:w.active})):[])];
+async function loadProvisional(org){
+ provisionalWorkers=[];provisionalHours=[];provisionalReady=false;
+ if(!memberIsOwner())return;
+ try{
+  const w=requireSuccess(await client.from('eg_provisional_workers').select('*').eq('company_id',org).order('nickname'));
+  const month=provisionalMonth||provisionalToday().slice(0,7);
+  const [y,m]=month.split('-').map(Number);
+  const start=new Date(y,m-1,1).toISOString(),end=new Date(y,m,1).toISOString();
+  const h=[];
+  for(let i=0;i<30;i++){
+   const batch=requireSuccess(await client.from('eg_provisional_hours').select('*').eq('company_id',org).gte('started_at',start).lt('started_at',end).order('started_at',{ascending:false}).order('id').range(i*400,i*400+399))||[];
+   h.push(...batch);if(batch.length<400)break;
+   if(i===29)throw Error('Troppi orari nel mese');
+  }
+  if(org!==selectedCompanyId||!memberIsOwner())return;
+  provisionalWorkers=w||[];provisionalHours=h;provisionalReady=true;
+ }catch(e){console.warn('EasyGart provisional',e?.message||e)}
+}
+function provisionalMarkup(){
+ if(!provisionalReady)return '<section class="card"><h3>'+tr2('Dipendenti provvisori','Aushilfen')+'</h3><p class="muted">'+tr2('Archivio non disponibile. Riprova aggiornando la pagina.','Archiv nicht verfügbar. Bitte Seite aktualisieren.')+'</p></section>';
+ const tr=tr2,edit=provisionalHours.find(h=>h.id===provisionalEdit);
+ const available=provisionalWorkers.filter(w=>w.active||w.id===edit?.worker_id);
+ const selected=edit?.worker_id||available[0]?.id;
+ const start=edit?provisionalDateTime(edit.started_at):provisionalToday()+'T08:00';
+ const end=edit?provisionalDateTime(edit.ended_at):provisionalToday()+'T17:00';
+ const workerName=id=>provisionalWorkers.find(w=>w.id===id)?.nickname||'—';
+ const mins=h=>Math.round((new Date(h.ended_at)-new Date(h.started_at))/60000-h.break_seconds/60);
+ const fmt=n=>Math.floor(n/60)+' h '+String(n%60).padStart(2,'0')+' min';
+ const button=(action,id,label,cls='ghost')=>'<button type="button" class="'+cls+' small" data-action="'+action+'" data-id="'+esc(id)+'">'+label+'</button>';
+ return '<section class="card stacked" style="margin-bottom:16px"><h2>'+tr('Dipendenti provvisori','Aushilfen')+'</h2>'+
+ '<p class="muted">'+tr('Profili interni senza registrazione. Inserisci tu gli orari dei lavoratori temporanei.','Interne Profile ohne Anmeldung. Erfasse die Arbeitszeiten deiner Aushilfen selbst.')+'</p>'+
+ '<form data-form="provisional-create" class="stacked">'+field(tr('Nickname','Spitzname'),'nickname','text','','required maxlength="80"')+'<button class="primary">'+tr('Aggiungi dipendente provvisorio','Aushilfe hinzufügen')+'</button></form>'+
+ provisionalWorkers.map(w=>'<div class="taskrow"><div><strong>'+esc(w.nickname)+'</strong><p class="muted">'+tr(w.active?'Attivo · senza account':'Archiviato',w.active?'Aktiv · ohne Konto':'Archiviert')+'</p></div><div class="actions">'+button('provisional-rename',w.id,tr('Rinomina','Umbenennen'))+button('provisional-toggle',w.id,w.active?tr('Archivia','Archivieren'):tr('Riattiva','Reaktivieren'))+'</div></div>').join('')+
+ '<h3>'+tr(edit?'Modifica orario':'Inserisci orario',edit?'Arbeitszeit bearbeiten':'Arbeitszeit erfassen')+'</h3>'+
+ (available.length?'<form data-form="provisional-hours" class="stacked">'+
+ select(tr('Dipendente','Mitarbeiter'),'worker_id',available.map(w=>option(w.id,w.nickname,w.id===selected)).join(''),'required')+
+ select(tr('Cantiere (facoltativo)','Einsatzort (optional)'),'site_id',option('',tr('Nessun cantiere','Kein Einsatzort'),!edit?.site_id)+sites.map(x=>option(x.id,siteLabel(x.id),x.id===edit?.site_id)).join(''))+
+ field(tr('Inizio','Beginn'),'started_at','datetime-local',start,'required')+field(tr('Fine','Ende'),'ended_at','datetime-local',end,'required')+
+ field(tr('Pausa (minuti)','Pause (Minuten)'),'pause','number',edit?edit.break_seconds/60:0,'required min="0" max="1439" step="1"')+
+ '<div class="actions"><button class="primary">'+tr('Salva orario','Arbeitszeit speichern')+'</button>'+(edit?button('provisional-cancel','',tr('Annulla','Abbrechen')):'')+'</div></form>':'<p class="muted">'+tr('Aggiungi prima un lavoratore attivo.','Füge zuerst eine aktive Aushilfe hinzu.')+'</p>')+
+ '<h3>'+tr('Storico mensile','Monatsübersicht')+'</h3><form data-form="provisional-month" class="formgrid">'+field(tr('Mese','Monat'),'month','month',provisionalMonth||provisionalToday().slice(0,7),'required')+'<button class="secondary">'+tr('Mostra mese','Monat anzeigen')+'</button></form>'+
+ '<p><strong>'+tr('Totale mese: ','Monatssumme: ')+fmt(provisionalHours.reduce((sum,h)=>sum+mins(h),0))+'</strong></p>'+
+ (provisionalHours.length?provisionalHours.map(h=>'<div class="taskrow"><div><strong>'+esc(workerName(h.worker_id))+' · '+fmt(mins(h))+'</strong><p class="muted">'+esc(provisionalDateTime(h.started_at).replace('T',' '))+' – '+esc(provisionalDateTime(h.ended_at).replace('T',' '))+(h.site_id?' · '+esc(siteLabel(h.site_id)):'')+'</p></div><div class="actions">'+button('provisional-edit',h.id,tr('Modifica','Bearbeiten'))+button('provisional-delete',h.id,tr('Elimina','Löschen'),'eg-danger-outline')+'</div></div>').join(''):'<p class="muted">'+tr('Nessun orario nel mese.','Keine Arbeitszeiten im Monat.')+'</p>')+'</section>';
+}
 let adminDelegations=[],adminDelegationReady=false;
 let editingClientId=null,editingSiteId=null;
 let dailyReports = [], reportsReady = false, reportsSetupError = '', reportEditingId = null;
@@ -1015,7 +1063,7 @@ function teamMarkup(){
     '<button type="submit" class="secondary">'+(locale==='de'?'Firmenname speichern':'Salva nome azienda')+
     '</button></form></section>';
   return '<div class="view-head"><h2>'+t('Squadra e inviti')+'</h2></div>'+
-    companySettings+'<div class="two">'+
+    companySettings+provisionalMarkup()+'<div class="two">'+
     '<div class="card stacked"><h2>'+t('Invita dipendente')+'</h2><p class="muted">'+t("Inserisci l’email del lavoratore. Condividi il link del portale: l’invito sarà associato alla sua email verificata.")+'</p>'+
     '<form data-form="invite" class="stacked">'+field('Email','email','email','','required maxlength="200"')+
     '<button type="submit" class="primary">'+t('Invia invito')+'</button></form>'+
@@ -1102,6 +1150,7 @@ async function refresh() {
       if(!pinned.error&&pinned.data)dailyReports.push(pinned.data);
     }
   }
+  await loadProvisional(org);
   await operations?.refresh(org);
   await calendar?.refresh(org);
   if(currentView==='calendar-hours')await hoursCalendar?.refresh(org);
@@ -1132,6 +1181,28 @@ async function submitForm(form,formAction='draft'){
   if(form.dataset.form==='ops-signature')return operations?.saveSignature(form);
   if(form.dataset.form?.startsWith('biz-'))return business?.handleSubmit(form,formAction);
   const vals=Object.fromEntries(new FormData(form));
+  if(form.dataset.form.startsWith('provisional-')){
+    if(!memberIsOwner()||!provisionalReady)throw Error(tr2('Operazione non autorizzata','Aktion nicht erlaubt'));
+    const org=selectedCompanyId;
+    if(form.dataset.form==='provisional-create'){
+      const nickname=String(vals.nickname||'').trim();
+      if(!nickname||nickname.length>80)throw Error(tr2('Nickname non valido','Ungültiger Spitzname'));
+      requireSuccess(await client.from('eg_provisional_workers').insert({company_id:org,nickname}));
+    }else if(form.dataset.form==='provisional-month'){
+      if(!/^\d{4}-\d{2}$/.test(vals.month))throw Error(tr2('Mese non valido','Ungültiger Monat'));
+      provisionalMonth=vals.month;provisionalEdit=null;
+    }else if(form.dataset.form==='provisional-hours'){
+      const start=new Date(vals.started_at),end=new Date(vals.ended_at),pause=Number(vals.pause);
+      if(!Number.isFinite(+start)||!Number.isFinite(+end)||!Number.isInteger(pause)||pause<0||end-start<=pause*60000||end-start>86400000)throw Error(tr2('Controlla orari e pausa','Bitte Arbeitszeiten und Pause prüfen'));
+      const edit=provisionalHours.find(h=>h.id===provisionalEdit);
+      if(!provisionalWorkers.some(w=>w.id===vals.worker_id&&(w.active||w.id===edit?.worker_id)))throw Error(tr2('Dipendente non disponibile','Mitarbeiter nicht verfügbar'));
+      const row={worker_id:vals.worker_id,site_id:vals.site_id||null,started_at:start.toISOString(),ended_at:end.toISOString(),break_seconds:pause*60};
+      if(edit)requireSuccess(await client.from('eg_provisional_hours').update(row).eq('company_id',org).eq('id',edit.id).select('id').single());
+      else requireSuccess(await client.from('eg_provisional_hours').insert({...row,company_id:org}));
+      provisionalMonth=vals.started_at.slice(0,7);provisionalEdit=null;
+    }
+    await refresh();return;
+  }
   switch(form.dataset.form){
     case 'auth':await onAuth(form);break;
     case 'password-request':{
@@ -1302,7 +1373,7 @@ async function boot(){
     siteHistory = window.createEasyGartSiteHistory({client,esc,
       getContext:()=>({companyId:selectedCompanyId,user,isOwner:memberIsOwner(),members,sites,clients,tasks,locale})});
     monthly = window.createEasyGartMonthly({client,esc,
-      getContext:()=>({companyId:selectedCompanyId,user,isOwner:memberIsOwner(),members,sites,clients,tasks,locale})});
+      getContext:()=>({companyId:selectedCompanyId,user,isOwner:memberIsOwner(),members:provisionalPeople(),sites,clients,tasks,locale,provisionalReady})});
     endOfDay = window.createEasyGartEndOfDay({client,esc,
       getContext:()=>({companyId:selectedCompanyId,user,isOwner:memberIsOwner(),
         members,sites,clients,tasks,reports:dailyReports,locale,
@@ -1344,11 +1415,11 @@ async function boot(){
       t,tr,esc,onSuccess:success,rerender:render
     });
     calendar = window.createEasyGartCalendar({client,
-      getContext:()=>({companyId:selectedCompanyId,user,isOwner:memberIsOwner(),members,sites,tasks,locale}),
+      getContext:()=>({companyId:selectedCompanyId,user,isOwner:memberIsOwner(),members:provisionalPeople(),sites,tasks,locale,provisionalReady}),
       esc,rerender:render,mode:'work'
     });
     hoursCalendar = window.createEasyGartCalendar({client,
-      getContext:()=>({companyId:selectedCompanyId,user,isOwner:memberIsOwner(),members,sites,tasks,locale}),
+      getContext:()=>({companyId:selectedCompanyId,user,isOwner:memberIsOwner(),members:provisionalPeople(),sites,tasks,locale,provisionalReady}),
       esc,rerender:render,mode:'hours'
     });
     business = window.createEasyGartBusiness({
@@ -1555,6 +1626,27 @@ document.addEventListener('click',e=>{
   const b=e.target.closest('[data-action]');
   if(!b)return;
   const a=b.dataset.action;
+  if(a.startsWith('provisional-')){
+    if(!memberIsOwner()||!provisionalReady)return;
+    const id=b.dataset.id,org=selectedCompanyId;
+    if(a==='provisional-cancel'){provisionalEdit=null;render();return}
+    if(a==='provisional-edit'||a==='provisional-calendar-edit'){
+      withBusy(async()=>{
+       const h=requireSuccess(await client.from('eg_provisional_hours').select('*').eq('company_id',org).eq('id',id).single());
+       provisionalMonth=provisionalDateTime(h.started_at).slice(0,7);provisionalEdit=id;
+       currentView='team';menuOpen=false;await refresh();
+       document.querySelector('form[data-form="provisional-hours"]')?.scrollIntoView?.({behavior:'smooth',block:'center'});
+      });return;
+    }
+    const w=provisionalWorkers.find(x=>x.id===id);
+    if(a==='provisional-rename'&&w){
+      const nickname=prompt(tr2('Nuovo nickname','Neuer Spitzname'),w.nickname)?.trim();
+      if(nickname&&nickname.length<=80)withBusy(async()=>{requireSuccess(await client.from('eg_provisional_workers').update({nickname}).eq('company_id',org).eq('id',id).select('id').single());await refresh()});
+    }
+    if(a==='provisional-toggle'&&w)withBusy(async()=>{requireSuccess(await client.from('eg_provisional_workers').update({active:!w.active}).eq('company_id',org).eq('id',id).select('id').single());await refresh()});
+    if(a==='provisional-delete'&&confirm(tr2('Eliminare questo orario?','Arbeitszeit löschen?')))withBusy(async()=>{requireSuccess(await client.from('eg_provisional_hours').delete().eq('company_id',org).eq('id',id).select('id').single());if(provisionalEdit===id)provisionalEdit=null;await refresh();if(currentView==='calendar-hours')await hoursCalendar?.refresh(org);render()});
+    return;
+  }
   if(a==='import-open'){
     if(!memberIsOwner())return;
     if(screenshotImport?.open(b.dataset.kind||'hours')){
